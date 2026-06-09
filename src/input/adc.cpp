@@ -7,7 +7,8 @@ void ADCInput::begin() {
         pinMode(_pins[i], INPUT_ANALOG);
     }
 
-    for (uint8_t i = 0; i < NUM_STICKS + NUM_POTS; i++) {
+    // Default calibration
+    for (uint8_t i = 0; i < NUM_STICKS + NUM_AUX_ANALOG; i++) {
         cal[i].min = 0;
         cal[i].mid = ADC_MAX / 2;
         cal[i].max = ADC_MAX;
@@ -34,7 +35,7 @@ uint16_t ADCInput::getRaw(uint8_t ch) {
 }
 
 int16_t ADCInput::applyCalibration(uint8_t ch, uint16_t raw) {
-    if (ch >= NUM_STICKS + NUM_POTS) return 0;
+    if (ch >= NUM_STICKS + NUM_AUX_ANALOG) return 0;
 
     int32_t val;
     if (raw <= cal[ch].mid) {
@@ -46,19 +47,27 @@ int16_t ADCInput::applyCalibration(uint8_t ch, uint16_t raw) {
 }
 
 int16_t ADCInput::getChannel(uint8_t ch) {
-    if (ch >= NUM_STICKS + NUM_POTS) return 0;
+    if (ch >= NUM_STICKS) return 0;
     return applyCalibration(ch, _raw[ch]);
+}
+
+int16_t ADCInput::getWheel() {
+    return applyCalibration(NUM_STICKS, _raw[NUM_STICKS]);
 }
 
 uint16_t ADCInput::getCRSF(uint8_t ch) {
     return map(getChannel(ch), -1024, 1024, CRSF_CHANNEL_MIN, CRSF_CHANNEL_MAX);
 }
 
+uint16_t ADCInput::getWheelCRSF() {
+    return map(getWheel(), -1024, 1024, CRSF_CHANNEL_MIN, CRSF_CHANNEL_MAX);
+}
+
 void ADCInput::calibrate(uint8_t stick, uint16_t min, uint16_t mid, uint16_t max) {
-    if (stick >= NUM_STICKS + NUM_POTS) return;
+    if (stick >= NUM_STICKS + NUM_AUX_ANALOG) return;
     cal[stick] = {min, mid, max};
 }
 
 float ADCInput::getBatteryVoltage() {
-    return (_raw[NUM_STICKS + NUM_POTS] / (float)ADC_MAX) * 3.3f * VBAT_SCALE;
+    return (_raw[NUM_ANALOGS - 1] / (float)ADC_MAX) * 3.3f * VBAT_SCALE;
 }

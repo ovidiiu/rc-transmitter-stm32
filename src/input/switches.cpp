@@ -1,74 +1,85 @@
 #include "switches.h"
 
 void Switches::begin() {
-    for (uint8_t i = 0; i < NUM_BUTTONS; i++) {
-        pinMode(_btnPins[i], INPUT_PULLUP);
+    // Front buttons
+    _btnA = { PIN_BTN_A, false, false, false, 0, false, false, false, false };
+    _btnB = { PIN_BTN_B, false, false, false, 0, false, false, false, false };
+    pinMode(PIN_BTN_A, INPUT_PULLUP);
+    pinMode(PIN_BTN_B, INPUT_PULLUP);
+
+    // Top toggle switches
+    for (uint8_t i = 0; i < NUM_SWITCHES; i++) {
+        pinMode(_swPins[i], INPUT_PULLUP);
+        sw[i] = false;
+        _swLastRaw[i] = false;
     }
-    for (uint8_t i = 0; i < NUM_TRIMS; i++) {
-        pinMode(_trimPlus[i], INPUT_PULLUP);
-        pinMode(_trimMinus[i], INPUT_PULLUP);
+}
+
+void Switches::scanButton(ButtonState &btn) {
+    btn.shortResult = false;
+    btn.longResult = false;
+
+    bool raw = !digitalRead(btn.pin);  // active low
+
+    // Button just pressed
+    if (raw && !btn.lastRaw) {
+        btn.pressStart = millis();
+        btn.longFired = false;
+        btn.shortFired = false;
     }
 
-    pinMode(PIN_SW_A, INPUT_PULLUP);
-    pinMode(PIN_SW_B_UP, INPUT_PULLUP);
-    pinMode(PIN_SW_B_DN, INPUT_PULLUP);
-    pinMode(PIN_SW_C_UP, INPUT_PULLUP);
-    pinMode(PIN_SW_C_DN, INPUT_PULLUP);
-    pinMode(PIN_SW_D, INPUT_PULLUP);
-    pinMode(PIN_SW_F, INPUT_PULLUP);
-    pinMode(PIN_SW_H, INPUT_PULLUP);
+    // Button held — check for long press
+    if (raw && !btn.longFired) {
+        if ((millis() - btn.pressStart) >= LONG_PRESS_MS) {
+            btn.longResult = true;
+            btn.longFired = true;
+        }
+    }
+
+    // Button released — check for short press
+    if (!raw && btn.lastRaw) {
+        if (!btn.longFired && (millis() - btn.pressStart) >= INPUT_DEBOUNCE_MS) {
+            btn.shortResult = true;
+        }
+    }
+
+    btn.lastRaw = raw;
 }
 
 void Switches::scan() {
     uint32_t now = millis();
 
-    for (uint8_t i = 0; i < NUM_BUTTONS; i++) {
-        uint8_t raw = !digitalRead(_btnPins[i]);
-        if (raw != _btnState[i] && (now - _btnLastChange[i]) > INPUT_DEBOUNCE_MS) {
-            _btnPrev[i] = _btnState[i];
-            _btnState[i] = raw;
-            _btnLastChange[i] = now;
-        }
-    }
+    // Scan front buttons
+    scanButton(_btnA);
+    scanButton(_btnB);
 
-    swA = getSwitch2(PIN_SW_A);
-    swB = getSwitch3(PIN_SW_B_UP, PIN_SW_B_DN);
-    swC = getSwitch3(PIN_SW_C_UP, PIN_SW_C_DN);
-    swD = getSwitch2(PIN_SW_D);
-    swF = getSwitch2(PIN_SW_F);
-    swH = getSwitch2(PIN_SW_H);
+    // Scan top toggle switches (software latching)
+    for (uint8_t i = 0; i < NUM_SWITCHES; i++) {
+        bool raw = !digitalRead(_swPins[i]);
 
-    for (uint8_t i = 0; i < NUM_TRIMS; i++) {
-        if (!digitalRead(_trimPlus[i]) && (now - _trimLastPress[i]) > 150) {
-            trimVal[i] = constrain(trimVal[i] + TRIM_STEP, TRIM_MIN, TRIM_MAX);
-            _trimLastPress[i] = now;
+        // Detect rising edge (press) with debounce
+        if (raw && !_swLastRaw[i] && (now - _swLastChange[i]) > INPUT_DEBOUNCE_MS) {
+            sw[i] = !sw[i];    // toggle state
+            _swLastChange[i] = now;
         }
-        if (!digitalRead(_trimMinus[i]) && (now - _trimLastPress[i]) > 150) {
-            trimVal[i] = constrain(trimVal[i] - TRIM_STEP, TRIM_MIN, TRIM_MAX);
-            _trimLastPress[i] = now;
-        }
+        _swLastRaw[i] = raw;
     }
 }
 
-bool Switches::button(uint8_t idx) {
-    return (idx < NUM_BUTTONS) ? _btnState[idx] : false;
+// Front button results
+bool Switches::btnA_shortPress() { return _btnA.shortResult; }
+bool Switches::btnA_longPress()  { return _btnA.longResult;  }
+bool Switches::btnB_shortPress() { return _btnB.shortResult; }
+bool Switches::btnB_longPress()  { return _btnB.longResult;  }
+
+int16_t Switches::getSwitchCRSF(uint8_t idx) {
+    if (idx >= NUM_SWITCHES) return CRSF_CHANNEL_MID;
+    return sw[idx] ? CRSF_CHANNEL_MAX : CRSF_CHANNEL_MIN;
 }
 
-bool Switches::buttonPressed(uint8_t idx) {
-    if (idx >= NUM_BUTTONS) return false;
-    bool pressed = (_btnState[idx] && !_btnPrev[idx]);
-    _btnPrev[idx] = _btnState[idx];
-    return pressed;
-}
-
-SwitchPos Switches::getSwitch2(uint8_t pin) {
-    return digitalRead(pin) ? SW_UP : SW_DOWN;
-}
-
-SwitchPos Switches::getSwitch3(uint8_t pinUp, uint8_t pinDn) {
-    if (!digitalRead(pinUp)) return SW_UP;
-    if (!digitalRead(pinDn)) return SW_DOWN;
-    return SW_MID;
+void Switches::adjustTrim(uint8_t trimIdx, int8_t direction) {
+    if (trimIdx >= NUM_TRIMS) return;
+    trimVal[trimIdx] = constrain(trimVal[trimIdx] + direction * TRIM_STEP, TRIM_MIN, TRIM_MAX);
 }
 
 int8_t Switches::getTrim(uint8_t trimIdx) {
