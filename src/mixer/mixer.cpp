@@ -4,23 +4,19 @@ void Mixer::begin() {
     memset(&model, 0, sizeof(model));
     strncpy(model.name, "Default", MODEL_NAME_LEN);
 
-    for (uint8_t ch = 0; ch < 4; ch++) {
-        model.mixes[ch][0].source  = (MixSource)(SRC_AIL + ch);
-        model.mixes[ch][0].weight  = 100;
-        model.mixes[ch][0].offset  = 0;
-        model.mixes[ch][0].enabled = true;
-    }
-
-    model.mixes[4][0] = {SRC_VRA, 100, 0, true};
-    model.mixes[5][0] = {SRC_VRB, 100, 0, true};
+    // Default: sticks 1:1 on CH1-4, wheel on CH5, switches on CH6-8
+    model.mixes[0][0] = {SRC_AIL,   100, 0, true};
+    model.mixes[1][0] = {SRC_ELE,   100, 0, true};
+    model.mixes[2][0] = {SRC_THR,   100, 0, true};
+    model.mixes[3][0] = {SRC_RUD,   100, 0, true};
+    model.mixes[4][0] = {SRC_WHEEL, 100, 0, true};
+    model.mixes[5][0] = {SRC_SW_1,  100, 0, true};
+    model.mixes[6][0] = {SRC_SW_2,  100, 0, true};
+    model.mixes[7][0] = {SRC_SW_3,  100, 0, true};
 }
 
-void Mixer::setInput(uint8_t ch, int16_t value) {
-    if (ch < 20) _inputs[ch] = value;
-}
-
-void Mixer::setSwitchInput(MixSource sw, int16_t value) {
-    if (sw < 20) _inputs[sw] = value;
+void Mixer::setInput(uint8_t src, int16_t value) {
+    if (src < SRC_MAX) _inputs[src] = value;
 }
 
 void Mixer::run() {
@@ -32,7 +28,7 @@ void Mixer::run() {
             MixEntry &mix = model.mixes[ch][m];
             if (!mix.enabled || mix.source == SRC_NONE) continue;
 
-            int32_t val = (mix.source == SRC_MAX) ? 1024 : _inputs[mix.source];
+            int32_t val = _inputs[mix.source];
             val = (val * mix.weight) / 100;
             val += (mix.offset * 1024) / 100;
             sum += val;

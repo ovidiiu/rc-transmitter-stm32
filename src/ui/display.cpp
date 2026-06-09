@@ -41,7 +41,7 @@ void Display::drawBox(uint8_t x, uint8_t y, uint8_t w, uint8_t h)   { u8g2.drawB
 void Display::drawFrame(uint8_t x, uint8_t y, uint8_t w, uint8_t h) { u8g2.drawFrame(x, y, w, h); }
 
 void Display::drawHeader(const char *title) {
-    u8g2.drawBox(0, 0, 128, 12);
+    u8g2.drawBox(0, 0, 64, 12);
     u8g2.setDrawColor(0);
     u8g2.setFont(u8g2_font_6x10_tr);
     u8g2.drawStr(2, 10, title);
@@ -83,8 +83,6 @@ void Display::drawChannelBars(int16_t channels[], uint8_t count) {
         u8g2.setFont(u8g2_font_5x7_tr);
         u8g2.drawStr(0, y + barH, label);
         drawHBar(12, y, 100, barH, channels[i], -1024, 1024);
-        u8g2.drawPixel(12 + 50, y);
-        u8g2.drawPixel(12 + 50, y + barH - 1);
     }
 }
 
@@ -96,4 +94,76 @@ void Display::drawStickBox(uint8_t x, uint8_t y, int16_t hVal, int16_t vVal) {
     uint8_t dx = map(hVal,  -1024, 1024, 2, sz - 3);
     uint8_t dy = map(-vVal, -1024, 1024, 2, sz - 3);
     u8g2.drawDisc(x + dx, y + dy, 2);
+}
+
+void Display::drawMenuItem(uint8_t y, const char *label, bool selected) {
+    if (selected) {
+        u8g2.drawBox(0, y - 10, 128, 14);
+        u8g2.setDrawColor(0);
+    }
+    u8g2.setFont(u8g2_font_6x10_tr);
+    u8g2.drawStr(6, y, label);
+    u8g2.setDrawColor(1);
+}
+
+void Display::drawMenu() {
+    drawHeader("MENU");
+
+    const char *labels[MENU_COUNT] = {
+        "Trims",
+        "Calibration",
+        "Model Select",
+        "RF Settings",
+        "About"
+    };
+
+    for (uint8_t i = 0; i < MENU_COUNT; i++) {
+        drawMenuItem(30 + i * 18, labels[i], (i == menuCursor));
+    }
+
+    u8g2.setFont(u8g2_font_5x7_tr);
+    u8g2.drawStr(2, 126, "A:Select  B(short):Scroll");
+}
+
+void Display::drawTrimPage(int8_t trimValues[]) {
+    drawHeader("TRIMS");
+
+    const char *trimNames[NUM_TRIMS] = {
+        "Aileron", "Elevator", "Throttle", "Rudder"
+    };
+
+    for (uint8_t i = 0; i < NUM_TRIMS; i++) {
+        uint8_t y = 28 + i * 22;
+        bool selected = (i == trimCursor);
+
+        if (selected && trimState == TRIM_ADJUST) {
+            u8g2.drawFrame(0, y - 12, 128, 20);
+        } else if (selected) {
+            u8g2.drawBox(0, y - 12, 128, 20);
+            u8g2.setDrawColor(0);
+        }
+
+        u8g2.setFont(u8g2_font_6x10_tr);
+        u8g2.drawStr(4, y, trimNames[i]);
+
+        char buf[8];
+        snprintf(buf, sizeof(buf), "%+4d", trimValues[i]);
+        u8g2.drawStr(60, y, buf);
+
+        u8g2.setDrawColor(1);
+        uint8_t barX = 95;
+        uint8_t barW = 30;
+        u8g2.drawFrame(barX, y - 9, barW, 7);
+        int8_t fill = map(trimValues[i], TRIM_MIN, TRIM_MAX, 0, barW - 2);
+        u8g2.drawBox(barX + 1, y - 8, constrain(fill, 0, barW - 2), 5);
+        u8g2.drawPixel(barX + barW / 2, y - 10);
+        u8g2.drawPixel(barX + barW / 2, y - 2);
+    }
+
+    u8g2.setFont(u8g2_font_5x7_tr);
+    if (trimState == TRIM_ADJUST) {
+        u8g2.drawStr(2, 126, "B:Adjust A:Done B(long):Reset");
+    } else {
+        u8g2.drawStr(2, 126, "B:Scroll A:Edit B(long):Back");
+    }
 }

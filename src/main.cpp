@@ -15,31 +15,16 @@ Mixer      mixer;
 CRSF       crsf;
 Display    display;
 Buzzer     buzzer;
+Power      power;
 
 HardwareSerial CRSFSerial(PIN_CRSF_RX, PIN_CRSF_TX);
 
 // ---- Timing ----
-uint32_t lastLoop    = 0;
 uint32_t lastCRSF    = 0;
 uint32_t lastDisplay = 0;
 uint32_t lastTelem   = 0;
+uint32_t lastLoop    = 0;
 
-
-Power      power;
-
-// ---- UI ----
-enum Page : uint8_t {
-    PAGE_MAIN = 0,
-    PAGE_CHANNELS,
-    PAGE_MIXER_SETUP,
-    PAGE_MODEL,
-    PAGE_INPUTS_CAL,
-    PAGE_TELEMETRY,
-    PAGE_SYSTEM,
-    PAGE_COUNT
-};
-
-Page currentPage = PAGE_MAIN;
 bool lowBattWarned = false;
 
 // ---- Forward declarations ----
@@ -51,7 +36,6 @@ void handleNavigation();
 
 // ========================================
 void setup() {
-        // FIRST: latch power on
     power.begin();
 
     pinMode(PIN_MODULE_EN, OUTPUT);
@@ -63,7 +47,7 @@ void setup() {
     mixer.begin();
     buzzer.begin();
 
-    // Splash screen
+    // Splash
     display.clear();
     display.drawTextLarge(20, 50, "RC TX v1.0");
     display.drawText(22, 75, "STM32F412RET6");
@@ -82,22 +66,25 @@ void setup() {
 void loop() {
     uint32_t now = millis();
 
-    // 1ms: Read inputs
+    // 1ms: Read all inputs
     adc.read();
     switches.scan();
 
-    // Feed inputs to mixer
-    for (uint8_t i = 0; i < NUM_STICKS + NUM_POTS; i++) {
-        mixer.setInput(i + 1, adc.getChannel(i));
-    }
+    // Feed sticks to mixer
+    mixer.setInput(SRC_AIL, adc.getChannel(0));
+    mixer.setInput(SRC_ELE, adc.getChannel(1));
+    mixer.setInput(SRC_THR, adc.getChannel(2));
+    mixer.setInput(SRC_RUD, adc.getChannel(3));
 
-    mixer.setSwitchInput(SRC_SW_A, switches.swA * 1024);
-    mixer.setSwitchInput(SRC_SW_B, switches.swB * 1024);
-    mixer.setSwitchInput(SRC_SW_C, switches.swC * 1024);
-    mixer.setSwitchInput(SRC_SW_D, switches.swD * 1024);
-    mixer.setSwitchInput(SRC_SW_F, switches.swF * 1024);
-    mixer.setSwitchInput(SRC_SW_H, switches.swH * 1024);
+    // Feed wheel
+    mixer.setInput(SRC_WHEEL, adc.getWheel());
 
+    // Feed toggle switches
+    mixer.setInput(SRC_SW_1, switches.sw[0] ? 1024 : -1024);
+    mixer.setInput(SRC_SW_2, switches.sw[1] ? 1024 : -1024);
+    mixer.setInput(SRC_SW_3, switches.sw[2] ? 1024 : -1024);
+
+    // Feed trims
     for (uint8_t i = 0; i < NUM_TRIMS; i++) {
         int16_t trimScaled = (int16_t)switches.getTrim(i) * 1024 / TRIM_MAX;
         mixer.setInput(SRC_TRIM1 + i, trimScaled);
@@ -108,11 +95,11 @@ void loop() {
     // 4ms: Send CRSF
     if (now - lastCRSF >= CRSF_INTERVAL_MS) {
         lastCRSF = now;
-        uint16_t crsfChannels[CRSF_NUM_CHANNELS];
+        uint16_t crsfCh[CRSF_NUM_CHANNELS];
         for (uint8_t i = 0; i < CRSF_NUM_CHANNELS; i++) {
-            crsfChannels[i] = mixer.getOutputCRSF(i);
+            crsfCh[i] = mixer.getOutputCRSF(i);
         }
-        crsf.sendChannels(crsfChannels);
+        crsf.sendChannels(crsfCh);
     }
 
     // 100ms: Telemetry
@@ -128,18 +115,37 @@ void loop() {
 
         display.clear();
 
-        switch (currentPage) {
-            case PAGE_MAIN:       drawPageMain();      break;
-            case PAGE_CHANNELS:   drawPageChannels();  break;
-            case PAGE_TELEMETRY:  drawPageTelemetry(); break;
-            case PAGE_SYSTEM:     drawPageSystem();    break;
-            default:
-                display.drawHeader("TODO");
-                display.drawText(10, 60, "Not implemented");
+        switch (display.currentPage) {
+            case PAGE_MAIN:      drawPageMain();      break;
+            case PAGE_CHANNELS:  drawPageChannels();  break;
+            case PAGE_TELEMETRY: drawPageTelemetry(); break;
+            case PAGE_SYSTEM:    drawPageSystem();    break;
+            case PAGE_MENU:
+                if (display.inSubMenu && display.menuCursor == MENU_TRIMS) {
+                    display.drawTrimPage(switches.trimVal);
+                } else {
+                    display.drawMenu();
+                }
                 break;
+            default: break;
         }
 
         display.flush();
+    }
+
+    // Power
+    power.update();
+    if (power.isShuttingDown()) {
+        display.clear();
+        display.drawTextLarge(20, 60, "Power Off...");
+        display.flush();
+        buzzer.beep(1000, 200);
+        delay(300);
+        buzzer.beep(500, 300);
+        delay(500);
+        digitalWrite(PIN_MODULE_EN, LOW);
+        digitalWrite(PIN_POWER_HOLD, LOW);
+        while (1) { delay(1000); }
     }
 
     // Battery warning
@@ -149,47 +155,97 @@ void loop() {
         lowBattWarned = true;
     }
     if (vbat >= VBAT_LOW + 0.2f) lowBattWarned = false;
-    
-    // Power button check
-    power.update();
-
-    if (power.isShuttingDown()) {
-        // Save any settings here (future: SD card)
-
-        // Show shutdown screen
-        display.clear();
-        display.drawTextLarge(20, 60, "Power Off...");
-        display.flush();
-
-        buzzer.beep(1000, 200);
-        delay(300);
-        buzzer.beep(500, 300);
-        delay(500);
-
-        // Kill power
-        digitalWrite(PIN_MODULE_EN, LOW);   // turn off ELRS module
-        digitalWrite(PIN_POWER_HOLD, LOW);  // release power latch
-
-        // If still alive (USB powered), just halt
-        while (1) { delay(1000); }
-    }
 
     buzzer.update();
 
-
-    // Pace main loop to 1ms
-    while (micros() - lastLoop < LOOP_INTERVAL_US) { /* spin */ }
+    while (micros() - lastLoop < LOOP_INTERVAL_US) {}
     lastLoop = micros();
 }
 
 // ========================================
 void handleNavigation() {
-    if (switches.buttonPressed(1)) {  // PAGE
-        currentPage = (Page)((currentPage + 1) % PAGE_COUNT);
+    bool aShort = switches.btnA_shortPress();
+    bool aLong  = switches.btnA_longPress();
+    bool bShort = switches.btnB_shortPress();
+    bool bLong  = switches.btnB_longPress();
+
+    // ---- Inside trim edit ----
+    if (display.currentPage == PAGE_MENU && display.inSubMenu && display.menuCursor == MENU_TRIMS) {
+        if (display.trimState == TRIM_ADJUST) {
+            if (bShort) {
+                switches.adjustTrim(display.trimCursor, -1);
+                buzzer.keypress();
+            }
+            if (aShort) {
+                // Done editing
+                display.trimState = TRIM_SELECT;
+                buzzer.keypress();
+            }
+            if (bLong) {
+                // Reset trim to 0
+                switches.trimVal[display.trimCursor] = 0;
+                display.trimState = TRIM_SELECT;
+                buzzer.keypress();
+            }
+        } else {
+            if (bShort) {
+                display.trimCursor = (display.trimCursor + 1) % NUM_TRIMS;
+                buzzer.keypress();
+            }
+            if (aShort) {
+                display.trimState = TRIM_ADJUST;
+                buzzer.keypress();
+            }
+            if (bLong) {
+                display.inSubMenu = false;
+                display.trimState = TRIM_SELECT;
+                display.trimCursor = 0;
+                buzzer.keypress();
+            }
+        }
+        return;
+    }
+
+    // ---- Inside menu ----
+    if (display.currentPage == PAGE_MENU && !display.inSubMenu) {
+        if (bShort) {
+            display.menuCursor = (display.menuCursor + 1) % MENU_COUNT;
+            buzzer.keypress();
+        }
+        if (aShort) {
+            if (display.menuCursor == MENU_TRIMS) {
+                display.inSubMenu = true;
+                display.trimState = TRIM_SELECT;
+                display.trimCursor = 0;
+            }
+            buzzer.keypress();
+        }
+        if (bLong) {
+            display.currentPage = PAGE_MAIN;
+            buzzer.keypress();
+        }
+        return;
+    }
+
+    // ---- Top-level pages ----
+    // Btn A long press → open menu
+    if (aLong) {
+        display.currentPage = PAGE_MENU;
+        display.menuCursor = 0;
+        display.inSubMenu = false;
+        buzzer.keypress();
+        return;
+    }
+
+    // Btn A short press → cycle pages
+    if (aShort) {
+        display.currentPage = (Page)((display.currentPage + 1) % PAGE_MENU);
         buzzer.keypress();
     }
-    if (switches.buttonPressed(2)) {  // EXIT
-        currentPage = PAGE_MAIN;
+
+    // Btn B long press → back to main
+    if (bLong) {
+        display.currentPage = PAGE_MAIN;
         buzzer.keypress();
     }
 }
@@ -197,34 +253,53 @@ void handleNavigation() {
 // ========================================
 void drawPageMain() {
     display.drawHeader("MAIN");
-    display.drawBattery(75, 10, adc.getBatteryVoltage());
+
+    // Battery on right side of header, normal color (not in white band)
+    float vbat = adc.getBatteryVoltage();
+    if (vbat > 1.0f) {
+        char vBuf[8];
+        dtostrf(vbat, 4, 1, vBuf);
+        strcat(vBuf, "V");
+        display.u8g2.setFont(u8g2_font_5x7_tr);
+        display.u8g2.drawStr(90, 10, vBuf);
+    }
+
+    // Model name
     display.drawTextLarge(2, 26, mixer.model.name);
 
-    display.drawStickBox(4,  44, adc.getChannel(3), adc.getChannel(1));
-    display.drawStickBox(74, 44, adc.getChannel(0), adc.getChannel(2));
+    // Stick boxes
+    display.drawStickBox(4,  40, adc.getChannel(0), adc.getChannel(1));
+    display.drawStickBox(74, 40, adc.getChannel(3), adc.getChannel(2));
 
-    char buf[24];
+    // Wheel bar
+    display.drawTextSmall(4, 90, "WHL");
+    display.drawHBar(24, 83, 80, 7, adc.getWheel(), -1024, 1024);
+
+    // Toggle switches
+    char buf[32];
+    snprintf(buf, sizeof(buf), "SW: %s  %s  %s",
+        switches.sw[0] ? "ON " : "OFF",
+        switches.sw[1] ? "ON " : "OFF",
+        switches.sw[2] ? "ON " : "OFF");
+    display.drawTextSmall(4, 102, buf);
+
+    // Telemetry summary
+    snprintf(buf, sizeof(buf), "LQ:%d%%  RSSI:%d",
+        crsf.telemetry.link_quality, crsf.telemetry.rssi_up);
+    display.drawTextSmall(4, 117, buf);
+
+    // Trim values
     snprintf(buf, sizeof(buf), "T:%+3d %+3d %+3d %+3d",
         switches.trimVal[0], switches.trimVal[1],
         switches.trimVal[2], switches.trimVal[3]);
-    display.drawTextSmall(4, 95, buf);
-
-    snprintf(buf, sizeof(buf), "A%+d B%+d C%+d D%+d",
-        switches.swA, switches.swB, switches.swC, switches.swD);
-    display.drawTextSmall(4, 106, buf);
-
-    snprintf(buf, sizeof(buf), "LQ:%d%%", crsf.telemetry.link_quality);
-    display.drawTextSmall(4, 117, buf);
-
-    snprintf(buf, sizeof(buf), "RSSI:%d", crsf.telemetry.rssi_up);
-    display.drawTextSmall(64, 117, buf);
+    display.drawTextSmall(4, 126, buf);
 }
 
 void drawPageChannels() {
     display.drawHeader("CHANNELS");
-    int16_t chValues[8];
-    for (uint8_t i = 0; i < 8; i++) chValues[i] = mixer.getOutput(i);
-    display.drawChannelBars(chValues, 8);
+    int16_t ch[8];
+    for (uint8_t i = 0; i < 8; i++) ch[i] = mixer.getOutput(i);
+    display.drawChannelBars(ch, 8);
 }
 
 void drawPageTelemetry() {
@@ -233,13 +308,10 @@ void drawPageTelemetry() {
 
     snprintf(buf, sizeof(buf), "RSSI Up:  %d dBm", crsf.telemetry.rssi_up);
     display.drawText(4, 28, buf);
-
     snprintf(buf, sizeof(buf), "RSSI Dn:  %d dBm", crsf.telemetry.rssi_down);
     display.drawText(4, 42, buf);
-
     snprintf(buf, sizeof(buf), "LQ:       %d %%", crsf.telemetry.link_quality);
     display.drawText(4, 56, buf);
-
     snprintf(buf, sizeof(buf), "SNR:      %d dB", crsf.telemetry.snr);
     display.drawText(4, 70, buf);
 
@@ -248,10 +320,8 @@ void drawPageTelemetry() {
     dtostrf(rxV, 4, 1, vStr);
     snprintf(buf, sizeof(buf), "RX Batt:  %sV", vStr);
     display.drawText(4, 84, buf);
-
     snprintf(buf, sizeof(buf), "Capacity: %lumAh", crsf.telemetry.capacity);
     display.drawText(4, 98, buf);
-
     snprintf(buf, sizeof(buf), "Remain:   %d %%", crsf.telemetry.remaining);
     display.drawText(4, 112, buf);
 }
@@ -265,11 +335,9 @@ void drawPageSystem() {
     dtostrf(v, 4, 1, vStr);
     snprintf(buf, sizeof(buf), "TX Batt: %sV", vStr);
     display.drawText(4, 28, buf);
-
     display.drawText(4, 44, "MCU: STM32F412RE");
     display.drawText(4, 58, "FW:  v1.0.0");
     display.drawText(4, 72, "CRSF: 420000 baud");
-
     snprintf(buf, sizeof(buf), "Model: %s", mixer.model.name);
     display.drawText(4, 86, buf);
 
